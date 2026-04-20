@@ -1,6 +1,9 @@
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+import matplotlib.font_manager as fm
 import numpy as np
+import os
+import platform
 from typing import Dict, Optional, List
 from analytics_engine import AnalyticsEngine, ProductMetrics
 
@@ -14,10 +17,62 @@ class FunnelVisualizer:
     
     STAGE_ORDER = ['product_detail', 'cart', 'checkout', 'payment_complete']
     
-    def __init__(self, figsize: tuple = (14, 8)):
+    CHINESE_FONT_PRIORITY = [
+        'Arial Unicode MS',
+        'PingFang SC',
+        'Hiragino Sans GB',
+        'STHeiti',
+        'Microsoft YaHei',
+        'SimHei',
+        'KaiTi',
+        'SimSun',
+        'Noto Sans CJK SC',
+        'Source Han Sans CN',
+        'WenQuanYi Micro Hei',
+        'WenQuanYi Zen Hei'
+    ]
+    
+    def __init__(self, figsize: tuple = (14, 8), font_name: Optional[str] = None):
         self.figsize = figsize
-        plt.rcParams['font.sans-serif'] = ['Arial Unicode MS', 'SimHei', 'KaiTi']
+        self.font_name = font_name
+        self._setup_chinese_font()
+    
+    def _setup_chinese_font(self) -> None:
+        if self.font_name:
+            font_names = [self.font_name]
+        else:
+            font_names = self.CHINESE_FONT_PRIORITY
+        
+        system_fonts = {f.name for f in fm.fontManager.ttflist}
+        
+        selected_font = None
+        for font_name in font_names:
+            if font_name in system_fonts:
+                selected_font = font_name
+                break
+        
+        if selected_font:
+            plt.rcParams['font.sans-serif'] = [selected_font] + plt.rcParams['font.sans-serif']
+            self.current_font = selected_font
+        else:
+            print(f"警告: 未找到中文字体，图表中的中文可能显示为方框。")
+            print(f"建议安装以下字体之一: {', '.join(self.CHINESE_FONT_PRIORITY[:5])}")
+            self.current_font = plt.rcParams['font.sans-serif'][0]
+        
         plt.rcParams['axes.unicode_minus'] = False
+    
+    @classmethod
+    def list_available_chinese_fonts(cls) -> List[str]:
+        system_fonts = {f.name for f in fm.fontManager.ttflist}
+        available = []
+        for font_name in cls.CHINESE_FONT_PRIORITY:
+            if font_name in system_fonts:
+                available.append(font_name)
+        return available
+    
+    @classmethod
+    def list_all_fonts(cls) -> List[str]:
+        return sorted({f.name for f in fm.fontManager.ttflist})
     
     def create_horizontal_funnel_comparison(
         self,
@@ -71,7 +126,7 @@ class FunnelVisualizer:
         stages = self.STAGE_ORDER
         values = [funnel_data[stage] for stage in stages]
         
-        max_value = max(values)
+        max_value = max(values) if values else 1
         
         y_pos = np.arange(len(stages))
         
@@ -211,7 +266,7 @@ class FunnelVisualizer:
     def _plot_summary_funnel(self, ax, funnel_data, title, color):
         stages = self.STAGE_ORDER
         values = [funnel_data[stage] for stage in stages]
-        max_value = max(values)
+        max_value = max(values) if values else 1
         
         y_pos = np.arange(len(stages))
         
@@ -261,14 +316,22 @@ class FunnelVisualizer:
 
 
 if __name__ == "__main__":
+    print("可用中文字体:", FunnelVisualizer.list_available_chinese_fonts())
+    
+    from data_generator import UserBehaviorDataGenerator
     from analytics_engine import AnalyticsEngine
     
+    generator = UserBehaviorDataGenerator(num_products=30, num_users=500)
+    generator.save_to_csv('user_behavior_logs.csv')
+    
     engine = AnalyticsEngine()
+    engine.set_product_names(generator.get_product_names_dict())
     df = engine.load_data('user_behavior_logs.csv')
     metrics = engine.calculate_product_metrics(df)
     weaknesses = engine.identify_weakness_products()
     
     visualizer = FunnelVisualizer()
+    print(f"当前使用字体: {visualizer.current_font}")
     
     site_funnel = engine.get_funnel_data()
     

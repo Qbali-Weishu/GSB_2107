@@ -55,8 +55,13 @@ class AnalyticsEngine:
     def __init__(self, weakness_threshold: float = 0.2):
         self.weakness_threshold = weakness_threshold
         self.site_average = None
+        self.site_funnel_actual = None
         self.product_metrics = {}
         self.weakness_products = []
+        self.product_names = {}
+    
+    def set_product_names(self, product_names: Dict[int, str]) -> None:
+        self.product_names = product_names
     
     def load_data(self, filepath: str) -> pd.DataFrame:
         df = pd.read_csv(filepath, encoding='utf-8')
@@ -73,6 +78,10 @@ class AnalyticsEngine:
             lambda x: self._get_max_stage(x)
         )
         
+        user_journeys['product_name'] = user_journeys['product_id'].apply(
+            lambda x: self.product_names.get(x, f'商品_{x}')
+        )
+        
         return user_journeys
     
     def _get_max_stage(self, pages: List[str]) -> str:
@@ -85,7 +94,6 @@ class AnalyticsEngine:
         user_journeys = self._get_user_journeys(df)
         
         product_metrics = {}
-        product_names = self._get_product_names(user_journeys)
         
         for product_id in user_journeys['product_id'].unique():
             product_df = user_journeys[user_journeys['product_id'] == product_id]
@@ -95,21 +103,20 @@ class AnalyticsEngine:
             bounce_count = len(product_df[product_df['max_stage'] == 'product_detail'])
             bounce_rate = bounce_count / total_visits if total_visits > 0 else 0
             
-            after_detail = total_visits - bounce_count
             add_to_cart_count = len(product_df[product_df['max_stage'].isin(['cart', 'checkout', 'payment_complete'])])
-            add_to_cart_rate = add_to_cart_count / after_detail if after_detail > 0 else 0
+            add_to_cart_rate = add_to_cart_count / total_visits if total_visits > 0 else 0
             
-            after_cart = add_to_cart_count
             checkout_count = len(product_df[product_df['max_stage'].isin(['checkout', 'payment_complete'])])
-            checkout_rate = checkout_count / after_cart if after_cart > 0 else 0
+            checkout_rate = checkout_count / add_to_cart_count if add_to_cart_count > 0 else 0
             
-            after_checkout = checkout_count
             payment_count = len(product_df[product_df['max_stage'] == 'payment_complete'])
-            payment_rate = payment_count / after_checkout if after_checkout > 0 else 0
+            payment_rate = payment_count / checkout_count if checkout_count > 0 else 0
+            
+            product_name = self.product_names.get(product_id, f'商品_{product_id}')
             
             product_metrics[product_id] = ProductMetrics(
                 product_id=product_id,
-                product_name=product_names.get(product_id, f'商品_{product_id}'),
+                product_name=product_name,
                 total_visits=total_visits,
                 bounce_count=bounce_count,
                 bounce_rate=bounce_rate,
@@ -126,26 +133,20 @@ class AnalyticsEngine:
         
         return product_metrics
     
-    def _get_product_names(self, user_journeys: pd.DataFrame) -> Dict[int, str]:
-        return {}
-    
     def _calculate_site_average(self, user_journeys: pd.DataFrame) -> None:
         total_visits = len(user_journeys)
         
         bounce_count = len(user_journeys[user_journeys['max_stage'] == 'product_detail'])
         bounce_rate = bounce_count / total_visits if total_visits > 0 else 0
         
-        after_detail = total_visits - bounce_count
         add_to_cart_count = len(user_journeys[user_journeys['max_stage'].isin(['cart', 'checkout', 'payment_complete'])])
-        add_to_cart_rate = add_to_cart_count / after_detail if after_detail > 0 else 0
+        add_to_cart_rate = add_to_cart_count / total_visits if total_visits > 0 else 0
         
-        after_cart = add_to_cart_count
         checkout_count = len(user_journeys[user_journeys['max_stage'].isin(['checkout', 'payment_complete'])])
-        checkout_rate = checkout_count / after_cart if after_cart > 0 else 0
+        checkout_rate = checkout_count / add_to_cart_count if add_to_cart_count > 0 else 0
         
-        after_checkout = checkout_count
         payment_count = len(user_journeys[user_journeys['max_stage'] == 'payment_complete'])
-        payment_rate = payment_count / after_checkout if after_checkout > 0 else 0
+        payment_rate = payment_count / checkout_count if checkout_count > 0 else 0
         
         self.site_average = {
             'bounce_rate': bounce_rate,
@@ -153,6 +154,13 @@ class AnalyticsEngine:
             'checkout_rate': checkout_rate,
             'payment_rate': payment_rate,
             'total_visits': total_visits
+        }
+        
+        self.site_funnel_actual = {
+            'product_detail': total_visits,
+            'cart': add_to_cart_count,
+            'checkout': checkout_count,
+            'payment_complete': payment_count
         }
     
     def identify_weakness_products(self) -> List[WeaknessProduct]:
@@ -176,7 +184,7 @@ class AnalyticsEngine:
             for stage_key, stage_name, product_rate, site_rate, suggestion in stages_to_check:
                 if stage_key == 'bounce_rate':
                     if product_rate > site_rate * (1 + self.weakness_threshold):
-                        gap = (product_rate - site_rate) / site_rate
+                        gap = (product_rate - site_rate) / site_rate if site_rate > 0 else 0
                         weakness_products.append(WeaknessProduct(
                             product_id=product_id,
                             product_name=metrics.product_name,
@@ -188,7 +196,7 @@ class AnalyticsEngine:
                         ))
                 else:
                     if product_rate < site_rate * (1 - self.weakness_threshold):
-                        gap = (site_rate - product_rate) / site_rate
+                        gap = (site_rate - product_rate) / site_rate if site_rate > 0 else 0
                         weakness_products.append(WeaknessProduct(
                             product_id=product_id,
                             product_name=metrics.product_name,
@@ -203,7 +211,7 @@ class AnalyticsEngine:
         return self.weakness_products
     
     def get_funnel_data(self, product_id: Optional[int] = None) -> Dict:
-        if not self.site_average:
+        if not self.site_average or not self.site_funnel_actual:
             raise ValueError("请先计算商品指标")
         
         if product_id:
@@ -218,12 +226,7 @@ class AnalyticsEngine:
                 'payment_complete': metrics.payment_count
             }
         else:
-            return {
-                'product_detail': self.site_average['total_visits'],
-                'cart': int(self.site_average['total_visits'] * (1 - self.site_average['bounce_rate']) * self.site_average['add_to_cart_rate']),
-                'checkout': int(self.site_average['total_visits'] * (1 - self.site_average['bounce_rate']) * self.site_average['add_to_cart_rate'] * self.site_average['checkout_rate']),
-                'payment_complete': int(self.site_average['total_visits'] * (1 - self.site_average['bounce_rate']) * self.site_average['add_to_cart_rate'] * self.site_average['checkout_rate'] * self.site_average['payment_rate'])
-            }
+            return self.site_funnel_actual.copy()
     
     def export_results(self, output_path: str) -> None:
         metrics_list = [m.to_dict() for m in self.product_metrics.values()]
@@ -248,14 +251,21 @@ class AnalyticsEngine:
 
 
 if __name__ == "__main__":
+    from data_generator import UserBehaviorDataGenerator
+    
+    generator = UserBehaviorDataGenerator(num_products=30, num_users=500)
+    generator.save_to_csv('user_behavior_logs.csv')
+    
     engine = AnalyticsEngine()
+    engine.set_product_names(generator.get_product_names_dict())
     df = engine.load_data('user_behavior_logs.csv')
     metrics = engine.calculate_product_metrics(df)
     weaknesses = engine.identify_weakness_products()
     
     print(f"全站平均指标:")
-    print(f"  跳出率: {engine.site_average['bounce_rate']*100:.2f}%")
-    print(f"  加购率: {engine.site_average['add_to_cart_rate']*100:.2f}%")
-    print(f"  结算发起率: {engine.site_average['checkout_rate']*100:.2f}%")
-    print(f"  支付完成率: {engine.site_average['payment_rate']*100:.2f}%")
+    print(f"  - 总访问量: {engine.site_average['total_visits']}")
+    print(f"  - 跳出率: {engine.site_average['bounce_rate']*100:.2f}%")
+    print(f"  - 加购率: {engine.site_average['add_to_cart_rate']*100:.2f}%")
+    print(f"  - 结算发起率: {engine.site_average['checkout_rate']*100:.2f}%")
+    print(f"  - 支付完成率: {engine.site_average['payment_rate']*100:.2f}%")
     print(f"\n识别到 {len(weaknesses)} 个短板商品环节")

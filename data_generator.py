@@ -6,9 +6,12 @@ from typing import List, Dict, Tuple
 class UserBehaviorDataGenerator:
     PAGE_TYPES = ['product_detail', 'cart', 'checkout', 'payment_complete']
     
-    def __init__(self, num_products: int = 30, num_users: int = 500):
+    def __init__(self, num_products: int = 30, num_users: int = 500, seed: int = None):
         self.num_products = num_products
         self.num_users = num_users
+        self.seed = seed
+        if seed is not None:
+            random.seed(seed)
         self.products = self._create_products_with_variance()
     
     def _create_products_with_variance(self) -> List[Dict]:
@@ -16,7 +19,9 @@ class UserBehaviorDataGenerator:
         for i in range(1, self.num_products + 1):
             if i <= 5:
                 conversion_profile = {
+                    'product_id': i,
                     'name': f'爆款商品_{i}',
+                    'category': '爆款',
                     'bounce_rate': 0.15,
                     'add_to_cart_rate': 0.70,
                     'checkout_rate': 0.85,
@@ -24,7 +29,9 @@ class UserBehaviorDataGenerator:
                 }
             elif i <= 10:
                 conversion_profile = {
+                    'product_id': i,
                     'name': f'优质商品_{i}',
+                    'category': '优质',
                     'bounce_rate': 0.25,
                     'add_to_cart_rate': 0.55,
                     'checkout_rate': 0.75,
@@ -32,7 +39,9 @@ class UserBehaviorDataGenerator:
                 }
             elif i <= 20:
                 conversion_profile = {
+                    'product_id': i,
                     'name': f'普通商品_{i}',
+                    'category': '普通',
                     'bounce_rate': 0.40,
                     'add_to_cart_rate': 0.40,
                     'checkout_rate': 0.60,
@@ -40,68 +49,70 @@ class UserBehaviorDataGenerator:
                 }
             else:
                 conversion_profile = {
+                    'product_id': i,
                     'name': f'问题商品_{i}',
+                    'category': '问题',
                     'bounce_rate': 0.65,
                     'add_to_cart_rate': 0.20,
                     'checkout_rate': 0.35,
                     'payment_rate': 0.45
                 }
             
-            products.append({
-                'product_id': i,
-                **conversion_profile
-            })
+            products.append(conversion_profile)
         
         return products
+    
+    def get_products(self) -> List[Dict]:
+        return self.products
+    
+    def get_product_name(self, product_id: int) -> str:
+        for p in self.products:
+            if p['product_id'] == product_id:
+                return p['name']
+        return f'商品_{product_id}'
+    
+    def get_product_names_dict(self) -> Dict[int, str]:
+        return {p['product_id']: p['name'] for p in self.products}
     
     def _generate_user_journey(self, user_id: int, product: Dict) -> List[Dict]:
         journey = []
         base_time = datetime.now() - timedelta(days=random.randint(0, 30))
         
-        current_step = 'product_detail'
         journey.append({
             'user_id': user_id,
             'product_id': product['product_id'],
-            'page_type': current_step,
+            'page_type': 'product_detail',
             'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
         })
         
-        if random.random() < product['bounce_rate']:
-            return journey
+        r = random.random()
         
-        if random.random() < product['add_to_cart_rate']:
-            current_step = 'cart'
+        if r < product['add_to_cart_rate']:
             base_time += timedelta(minutes=random.randint(1, 10))
             journey.append({
                 'user_id': user_id,
                 'product_id': product['product_id'],
-                'page_type': current_step,
+                'page_type': 'cart',
                 'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
             })
-        else:
-            return journey
-        
-        if random.random() < product['checkout_rate']:
-            current_step = 'checkout'
-            base_time += timedelta(minutes=random.randint(1, 5))
-            journey.append({
-                'user_id': user_id,
-                'product_id': product['product_id'],
-                'page_type': current_step,
-                'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
-            })
-        else:
-            return journey
-        
-        if random.random() < product['payment_rate']:
-            current_step = 'payment_complete'
-            base_time += timedelta(minutes=random.randint(1, 3))
-            journey.append({
-                'user_id': user_id,
-                'product_id': product['product_id'],
-                'page_type': current_step,
-                'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
-            })
+            
+            if random.random() < product['checkout_rate']:
+                base_time += timedelta(minutes=random.randint(1, 5))
+                journey.append({
+                    'user_id': user_id,
+                    'product_id': product['product_id'],
+                    'page_type': 'checkout',
+                    'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
+                })
+                
+                if random.random() < product['payment_rate']:
+                    base_time += timedelta(minutes=random.randint(1, 3))
+                    journey.append({
+                        'user_id': user_id,
+                        'product_id': product['product_id'],
+                        'page_type': 'payment_complete',
+                        'timestamp': base_time.strftime('%Y-%m-%d %H:%M:%S')
+                    })
         
         return journey
     
@@ -115,9 +126,9 @@ class UserBehaviorDataGenerator:
         
         additional_sessions = random.randint(50, 150)
         for _ in range(additional_sessions):
-            user_id = random.randint(1, self.num_users)
+            user_id = random.randint(1, self.num_users) + self.num_users + 1000
             product = random.choice(self.products)
-            journey = self._generate_user_journey(user_id + self.num_users + 1000, product)
+            journey = self._generate_user_journey(user_id, product)
             all_records.extend(journey)
         
         df = pd.DataFrame(all_records)
