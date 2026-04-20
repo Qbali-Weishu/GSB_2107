@@ -235,6 +235,13 @@ class AnalyticsEngine:
         self.weakness_products = sorted(weakness_products, key=lambda x: x.gap_percentage, reverse=True)
         return self.weakness_products
     
+    STAGE_PRIORITY = {
+        '跳出率': 0,
+        '加购率': 1,
+        '结算发起率': 2,
+        '支付完成率': 3
+    }
+    
     def merge_weakness_products(
         self,
         weaknesses: Optional[List[WeaknessProduct]] = None
@@ -277,12 +284,20 @@ class AnalyticsEngine:
             else:
                 total_visits = 0
             
+            sorted_indices = sorted(
+                range(len(data['weak_stages'])),
+                key=lambda i: self.STAGE_PRIORITY.get(data['weak_stages'][i], 999)
+            )
+            
+            sorted_weak_stages = [data['weak_stages'][i] for i in sorted_indices]
+            sorted_stage_details = [data['stage_details'][i] for i in sorted_indices]
+            
             merged_list.append(MergedWeaknessProduct(
                 product_id=data['product_id'],
                 product_name=data['product_name'],
                 total_visits=total_visits,
-                weak_stages=data['weak_stages'],
-                stage_details=data['stage_details'],
+                weak_stages=sorted_weak_stages,
+                stage_details=sorted_stage_details,
                 primary_suggestion=data['primary_suggestion']
             ))
         

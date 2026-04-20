@@ -17,6 +17,13 @@ class FunnelVisualizer:
     
     STAGE_ORDER = ['product_detail', 'cart', 'checkout', 'payment_complete']
     
+    STAGE_PRIORITY = {
+        '跳出率': 0,
+        '加购率': 1,
+        '结算发起率': 2,
+        '支付完成率': 3
+    }
+    
     CHINESE_FONT_PRIORITY = [
         'Arial Unicode MS',
         'PingFang SC',
@@ -42,7 +49,7 @@ class FunnelVisualizer:
         'text_light': '#7F8C8D'
     }
     
-    def __init__(self, figsize: tuple = (12, 8), font_name: Optional[str] = None):
+    def __init__(self, figsize: tuple = (12, 10), font_name: Optional[str] = None):
         self.figsize = figsize
         self.font_name = font_name
         self._setup_chinese_font()
@@ -126,17 +133,16 @@ class FunnelVisualizer:
         title: str,
         color: str,
         max_width: Optional[float] = None,
-        show_churn: bool = True
+        show_churn: bool = True,
+        show_legend: bool = False
     ):
         n_stages = len(churn_data)
         
         if max_width is None:
             max_width = max([d['count'] for d in churn_data])
         
-        y_pos = np.arange(n_stages)
-        
         ax.set_xlim(0, 1)
-        ax.set_ylim(-0.5, n_stages - 0.5)
+        ax.set_ylim(-0.7, n_stages - 0.3)
         ax.set_xticks([])
         ax.set_yticks([])
         
@@ -145,63 +151,73 @@ class FunnelVisualizer:
         ax.spines['bottom'].set_visible(False)
         ax.spines['left'].set_visible(False)
         
-        for i, data in enumerate(reversed(churn_data)):
-            stage_idx = n_stages - 1 - i
-            y = stage_idx
+        for i in range(n_stages):
+            current_data = churn_data[i]
+            y = n_stages - 1 - i
             
-            width = data['count'] / max_width * 0.8
-            left = (1 - width) / 2
+            current_width = current_data['count'] / max_width * 0.7
+            current_left = (1 - current_width) / 2
             
-            if stage_idx > 0:
-                prev_data = churn_data[stage_idx - 1]
-                prev_width = prev_data['count'] / max_width * 0.8
-                prev_left = (1 - prev_width) / 2
-                
-                trap_points = [
-                    (prev_left, y + 0.5),
-                    (prev_left + prev_width, y + 0.5),
-                    (left + width, y - 0.5),
-                    (left, y - 0.5)
-                ]
-                
-                trap_x, trap_y = zip(*trap_points)
-                ax.fill(trap_x, trap_y, color=color, alpha=0.8, edgecolor=color, linewidth=1)
-                
-                if show_churn and data['churn_count'] > 0:
-                    churn_width = (prev_width - width) / 2
-                    churn_text_left = f"流失 {data['churn_count']}人\n({data['churn_rate']*100:.1f}%)"
-                    churn_text_right = f"→ {data['count']}人"
-                    
-                    ax.text(
-                        prev_left + prev_width + 0.02,
-                        y,
-                        churn_text_left,
-                        va='center',
-                        ha='left',
-                        fontsize=9,
-                        color=self.COLORS['流失'],
-                        fontweight='medium'
-                    )
-            else:
+            if i == 0:
                 rect = mpatches.FancyBboxPatch(
-                    (left, y - 0.4),
-                    width,
-                    0.8,
-                    boxstyle="round,pad=0.02",
+                    (current_left, y - 0.35),
+                    current_width,
+                    0.7,
+                    boxstyle="round,pad=0.03",
                     facecolor=color,
-                    alpha=0.8,
+                    alpha=0.85,
                     edgecolor=color,
                     linewidth=2
                 )
                 ax.add_patch(rect)
+            else:
+                prev_data = churn_data[i-1]
+                prev_width = prev_data['count'] / max_width * 0.7
+                prev_left = (1 - prev_width) / 2
+                
+                trap_points = [
+                    (prev_left, y + 0.35),
+                    (prev_left + prev_width, y + 0.35),
+                    (current_left + current_width, y - 0.35),
+                    (current_left, y - 0.35)
+                ]
+                
+                trap_x, trap_y = zip(*trap_points)
+                ax.fill(trap_x, trap_y, color=color, alpha=0.85, edgecolor=color, linewidth=1)
+                
+                if show_churn and current_data['churn_count'] > 0:
+                    churn_text = f"流失 {current_data['churn_count']}人\n({current_data['churn_rate']*100:.1f}%)"
+                    
+                    right_space = 1 - (prev_left + prev_width)
+                    text_width_estimate = 0.25
+                    
+                    if right_space > text_width_estimate:
+                        text_x = prev_left + prev_width + 0.02
+                        text_y = y
+                        ha = 'left'
+                    else:
+                        text_x = prev_left - 0.02
+                        text_y = y
+                        ha = 'right'
+                    
+                    ax.text(
+                        text_x,
+                        text_y,
+                        churn_text,
+                        va='center',
+                        ha=ha,
+                        fontsize=9,
+                        color=self.COLORS['流失'],
+                        fontweight='medium'
+                    )
             
-            text_x = left + width / 2
+            text_x = current_left + current_width / 2
             text_y = y
             
-            if stage_idx == 0:
-                stage_text = f"{data['stage_name']}\n{data['count']}人 (100%)"
+            if i == 0:
+                stage_text = f"{current_data['stage_name']}\n{current_data['count']}人 (100%)"
             else:
-                stage_text = f"{data['stage_name']}\n{data['count']}人\n转化率: {data['conversion_rate']*100:.1f}%"
+                stage_text = f"{current_data['stage_name']}\n{current_data['count']}人\n转化率: {current_data['conversion_rate']*100:.1f}%"
             
             ax.text(
                 text_x,
@@ -215,6 +231,25 @@ class FunnelVisualizer:
             )
         
         ax.set_title(title, fontsize=12, fontweight='bold', pad=15)
+        
+        if show_legend:
+            self._add_funnel_legend(ax)
+    
+    def _add_funnel_legend(self, ax):
+        site_patch = mpatches.Patch(color=self.COLORS['site'], label='全站平均')
+        product_patch = mpatches.Patch(color=self.COLORS['product'], label='目标商品')
+        churn_patch = mpatches.Patch(color=self.COLORS['流失'], label='流失人数/率')
+        
+        ax.legend(
+            handles=[site_patch, product_patch, churn_patch],
+            loc='lower center',
+            bbox_to_anchor=(0.5, -0.08),
+            ncol=3,
+            fontsize=10,
+            frameon=True,
+            fancybox=True,
+            shadow=True
+        )
     
     def create_funnel_chart(
         self,
@@ -222,7 +257,8 @@ class FunnelVisualizer:
         title: str = "转化漏斗",
         color: str = None,
         output_path: Optional[str] = None,
-        show_plot: bool = False
+        show_plot: bool = False,
+        show_legend: bool = True
     ) -> plt.Figure:
         if color is None:
             color = self.COLORS['site']
@@ -230,7 +266,7 @@ class FunnelVisualizer:
         churn_data = self._calculate_churn_data(funnel_data)
         
         fig, ax = plt.subplots(1, 1, figsize=self.figsize)
-        self._draw_trapezoid_funnel(ax, churn_data, title, color)
+        self._draw_trapezoid_funnel(ax, churn_data, title, color, show_legend=show_legend)
         
         plt.tight_layout()
         
@@ -257,7 +293,7 @@ class FunnelVisualizer:
         all_counts = [d['count'] for d in site_churn] + [d['count'] for d in product_churn]
         max_width = max(all_counts)
         
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 9), gridspec_kw={'width_ratios': [1, 1]})
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 10), gridspec_kw={'width_ratios': [1, 1]})
         
         self._draw_trapezoid_funnel(
             ax1, 
@@ -265,7 +301,8 @@ class FunnelVisualizer:
             "全站平均漏斗", 
             self.COLORS['site'],
             max_width=max_width,
-            show_churn=True
+            show_churn=True,
+            show_legend=False
         )
         
         self._draw_trapezoid_funnel(
@@ -274,7 +311,8 @@ class FunnelVisualizer:
             f"{product_name} 漏斗", 
             self.COLORS['product'],
             max_width=max_width,
-            show_churn=True
+            show_churn=True,
+            show_legend=False
         )
         
         plt.suptitle('漏斗对比分析：全站平均 vs 单品', fontsize=16, fontweight='bold', y=0.98)
@@ -315,6 +353,8 @@ class FunnelVisualizer:
             bbox=dict(boxstyle='round', facecolor='lightgray', alpha=0.3, pad=1)
         )
         
+        self._add_funnel_legend(fig.add_axes([0.5, 0.001, 0.1, 0.01], frameon=False))
+        
         plt.tight_layout(rect=[0, 0.08, 1, 0.95])
         
         if output_path:
@@ -329,7 +369,7 @@ class FunnelVisualizer:
     def create_funnel_summary(
         self,
         engine: AnalyticsEngine,
-        top_n_products: int = 5,
+        top_n_products: int = 6,
         output_path: Optional[str] = None,
         show_plot: bool = False
     ) -> plt.Figure:
@@ -348,36 +388,61 @@ class FunnelVisualizer:
         max_width = max(all_counts)
         
         n_plots = len(sorted_products) + 1
-        fig, axes = plt.subplots(1, n_plots, figsize=(6 * n_plots, 10))
         
-        if n_plots == 1:
+        if n_plots <= 3:
+            n_cols = n_plots
+            n_rows = 1
+        elif n_plots <= 6:
+            n_cols = 3
+            n_rows = 2
+        else:
+            n_cols = 4
+            n_rows = (n_plots + 3) // 4
+        
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(7 * n_cols, 10 * n_rows))
+        
+        if n_rows == 1:
             axes = [axes]
+        elif n_cols == 1:
+            axes = [[ax] for ax in axes]
         
+        axes_flat = [ax for row in axes for ax in row]
+        
+        site_churn = self._calculate_churn_data(site_funnel)
         self._draw_trapezoid_funnel(
-            axes[0],
-            self._calculate_churn_data(site_funnel),
+            axes_flat[0],
+            site_churn,
             "全站平均",
             self.COLORS['site'],
             max_width=max_width,
-            show_churn=True
+            show_churn=True,
+            show_legend=False
         )
         
-        colors = ['#1E90FF', '#FF8C00', '#9932CC', '#00CED1', '#E91E63', '#32CD32']
-        for i, (product, ax) in enumerate(zip(sorted_products, axes[1:])):
+        colors = ['#1E90FF', '#FF8C00', '#9932CC', '#00CED1', '#E91E63', '#32CD32', '#FF69B4', '#20B2AA']
+        for i, (product, ax) in enumerate(zip(sorted_products, axes_flat[1:])):
             product_funnel = engine.get_funnel_data(product.product_id)
+            product_churn = self._calculate_churn_data(product_funnel)
             color = colors[i % len(colors)]
             
             self._draw_trapezoid_funnel(
                 ax,
-                self._calculate_churn_data(product_funnel),
-                f"商品{product.product_id}\n({product.total_visits}次访问)",
+                product_churn,
+                f"商品{product.product_id}\n({product.product_name})\n{product.total_visits}次访问",
                 color,
                 max_width=max_width,
-                show_churn=True
+                show_churn=True,
+                show_legend=False
             )
         
-        plt.suptitle(f'漏斗分析概览（Top {top_n_products} 访问量商品）', fontsize=16, fontweight='bold', y=0.98)
-        plt.tight_layout(rect=[0, 0, 1, 0.95])
+        for ax in axes_flat[n_plots:]:
+            ax.set_visible(False)
+        
+        plt.suptitle(f'漏斗分析概览（Top {len(sorted_products)} 访问量商品）', fontsize=18, fontweight='bold', y=0.98)
+        
+        self._add_funnel_legend(fig.add_axes([0.5, 0.005, 0.1, 0.01], frameon=False))
+        
+        plt.tight_layout(rect=[0, 0.03, 1, 0.95])
         
         if output_path:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
