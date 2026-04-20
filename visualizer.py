@@ -4,7 +4,7 @@ import matplotlib.font_manager as fm
 import numpy as np
 import os
 import platform
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Tuple
 from analytics_engine import AnalyticsEngine, ProductMetrics
 
 class FunnelVisualizer:
@@ -32,7 +32,17 @@ class FunnelVisualizer:
         'WenQuanYi Zen Hei'
     ]
     
-    def __init__(self, figsize: tuple = (14, 8), font_name: Optional[str] = None):
+    COLORS = {
+        'site': '#2E8B57',
+        'product': '#1E90FF',
+        'site_light': '#98FB98',
+        'product_light': '#87CEEB',
+        '流失': '#FF6B6B',
+        'text_dark': '#2C3E50',
+        'text_light': '#7F8C8D'
+    }
+    
+    def __init__(self, figsize: tuple = (12, 8), font_name: Optional[str] = None):
         self.figsize = figsize
         self.font_name = font_name
         self._setup_chinese_font()
@@ -74,38 +84,155 @@ class FunnelVisualizer:
     def list_all_fonts(cls) -> List[str]:
         return sorted({f.name for f in fm.fontManager.ttflist})
     
-    def create_horizontal_funnel_comparison(
+    def _calculate_churn_data(self, funnel_data: Dict) -> List[Dict]:
+        stages = self.STAGE_ORDER
+        churn_data = []
+        
+        for i, stage in enumerate(stages):
+            current_count = funnel_data[stage]
+            
+            if i == 0:
+                churn_data.append({
+                    'stage': stage,
+                    'stage_name': self.STAGE_NAMES[stage],
+                    'count': current_count,
+                    'previous_count': current_count,
+                    'churn_count': 0,
+                    'churn_rate': 0.0,
+                    'conversion_rate': 1.0
+                })
+            else:
+                prev_count = funnel_data[stages[i-1]]
+                churn_count = prev_count - current_count
+                churn_rate = churn_count / prev_count if prev_count > 0 else 0
+                conversion_rate = current_count / prev_count if prev_count > 0 else 0
+                
+                churn_data.append({
+                    'stage': stage,
+                    'stage_name': self.STAGE_NAMES[stage],
+                    'count': current_count,
+                    'previous_count': prev_count,
+                    'churn_count': churn_count,
+                    'churn_rate': churn_rate,
+                    'conversion_rate': conversion_rate
+                })
+        
+        return churn_data
+    
+    def _draw_trapezoid_funnel(
         self,
-        site_funnel: Dict,
-        product_funnel: Dict,
-        product_name: str = "目标商品",
+        ax,
+        churn_data: List[Dict],
+        title: str,
+        color: str,
+        max_width: Optional[float] = None,
+        show_churn: bool = True
+    ):
+        n_stages = len(churn_data)
+        
+        if max_width is None:
+            max_width = max([d['count'] for d in churn_data])
+        
+        y_pos = np.arange(n_stages)
+        
+        ax.set_xlim(0, 1)
+        ax.set_ylim(-0.5, n_stages - 0.5)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        ax.spines['bottom'].set_visible(False)
+        ax.spines['left'].set_visible(False)
+        
+        for i, data in enumerate(reversed(churn_data)):
+            stage_idx = n_stages - 1 - i
+            y = stage_idx
+            
+            width = data['count'] / max_width * 0.8
+            left = (1 - width) / 2
+            
+            if stage_idx > 0:
+                prev_data = churn_data[stage_idx - 1]
+                prev_width = prev_data['count'] / max_width * 0.8
+                prev_left = (1 - prev_width) / 2
+                
+                trap_points = [
+                    (prev_left, y + 0.5),
+                    (prev_left + prev_width, y + 0.5),
+                    (left + width, y - 0.5),
+                    (left, y - 0.5)
+                ]
+                
+                trap_x, trap_y = zip(*trap_points)
+                ax.fill(trap_x, trap_y, color=color, alpha=0.8, edgecolor=color, linewidth=1)
+                
+                if show_churn and data['churn_count'] > 0:
+                    churn_width = (prev_width - width) / 2
+                    churn_text_left = f"流失 {data['churn_count']}人\n({data['churn_rate']*100:.1f}%)"
+                    churn_text_right = f"→ {data['count']}人"
+                    
+                    ax.text(
+                        prev_left + prev_width + 0.02,
+                        y,
+                        churn_text_left,
+                        va='center',
+                        ha='left',
+                        fontsize=9,
+                        color=self.COLORS['流失'],
+                        fontweight='medium'
+                    )
+            else:
+                rect = mpatches.FancyBboxPatch(
+                    (left, y - 0.4),
+                    width,
+                    0.8,
+                    boxstyle="round,pad=0.02",
+                    facecolor=color,
+                    alpha=0.8,
+                    edgecolor=color,
+                    linewidth=2
+                )
+                ax.add_patch(rect)
+            
+            text_x = left + width / 2
+            text_y = y
+            
+            if stage_idx == 0:
+                stage_text = f"{data['stage_name']}\n{data['count']}人 (100%)"
+            else:
+                stage_text = f"{data['stage_name']}\n{data['count']}人\n转化率: {data['conversion_rate']*100:.1f}%"
+            
+            ax.text(
+                text_x,
+                text_y,
+                stage_text,
+                ha='center',
+                va='center',
+                fontsize=10,
+                fontweight='medium',
+                color='white'
+            )
+        
+        ax.set_title(title, fontsize=12, fontweight='bold', pad=15)
+    
+    def create_funnel_chart(
+        self,
+        funnel_data: Dict,
+        title: str = "转化漏斗",
+        color: str = None,
         output_path: Optional[str] = None,
         show_plot: bool = False
     ) -> plt.Figure:
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=self.figsize, gridspec_kw={'width_ratios': [1, 1]})
+        if color is None:
+            color = self.COLORS['site']
         
-        self._plot_single_funnel(
-            ax=ax1,
-            funnel_data=site_funnel,
-            title="全站平均漏斗",
-            color='#4CAF50'
-        )
+        churn_data = self._calculate_churn_data(funnel_data)
         
-        self._plot_single_funnel(
-            ax=ax2,
-            funnel_data=product_funnel,
-            title=f"{product_name} 漏斗",
-            color='#2196F3'
-        )
+        fig, ax = plt.subplots(1, 1, figsize=self.figsize)
+        self._draw_trapezoid_funnel(ax, churn_data, title, color)
         
-        self._add_comparison_annotations(
-            fig=fig,
-            site_funnel=site_funnel,
-            product_funnel=product_funnel
-        )
-        
-        plt.suptitle('漏斗对比分析：全站平均 vs 单品', fontsize=16, fontweight='bold', y=0.98)
-        plt.tight_layout(rect=[0, 0, 1, 0.95])
+        plt.tight_layout()
         
         if output_path:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
@@ -116,142 +243,137 @@ class FunnelVisualizer:
         
         return fig
     
-    def _plot_single_funnel(
+    def create_comparison_funnel(
         self,
-        ax,
-        funnel_data: Dict,
-        title: str,
-        color: str
-    ):
-        stages = self.STAGE_ORDER
-        values = [funnel_data[stage] for stage in stages]
-        
-        max_value = max(values) if values else 1
-        
-        y_pos = np.arange(len(stages))
-        
-        widths = [v / max_value * 0.8 for v in values]
-        
-        for i, (stage, value, width) in enumerate(zip(stages, values, widths)):
-            left = (0.9 - width) / 2
-            
-            rect = mpatches.FancyBboxPatch(
-                (left, i - 0.35),
-                width,
-                0.7,
-                boxstyle="round,pad=0.02",
-                facecolor=color,
-                alpha=0.8,
-                edgecolor=color,
-                linewidth=2
-            )
-            ax.add_patch(rect)
-            
-            conv_rate = 0
-            if i == 0:
-                conv_rate_label = "100.00%"
-            else:
-                conv_rate = value / values[i-1] if values[i-1] > 0 else 0
-                conv_rate_label = f"{conv_rate*100:.2f}%"
-            
-            ax.text(
-                0.45,
-                i,
-                f"{self.STAGE_NAMES[stage]}\n{value} 人\n转化率: {conv_rate_label}",
-                ha='center',
-                va='center',
-                fontsize=10,
-                fontweight='medium',
-                color='white'
-            )
-        
-        ax.set_xlim(0, 1)
-        ax.set_ylim(-0.5, len(stages) - 0.5)
-        ax.set_yticks(y_pos)
-        ax.set_yticklabels([self.STAGE_NAMES[s] for s in stages], fontsize=10)
-        ax.set_title(title, fontsize=12, fontweight='bold', pad=15)
-        ax.set_xticks([])
-        
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)
-        ax.spines['left'].set_visible(False)
-    
-    def _add_comparison_annotations(
-        self,
-        fig,
         site_funnel: Dict,
-        product_funnel: Dict
-    ):
-        comparisons = []
-        site_values = [site_funnel[s] for s in self.STAGE_ORDER]
-        product_values = [product_funnel[s] for s in self.STAGE_ORDER]
+        product_funnel: Dict,
+        product_name: str = "目标商品",
+        output_path: Optional[str] = None,
+        show_plot: bool = False
+    ) -> plt.Figure:
+        site_churn = self._calculate_churn_data(site_funnel)
+        product_churn = self._calculate_churn_data(product_funnel)
         
-        for i, stage in enumerate(self.STAGE_ORDER):
-            site_val = site_funnel[stage]
-            product_val = product_funnel[stage]
-            
-            if site_val > 0:
-                diff_percent = (product_val - site_val) / site_val * 100
-            else:
-                diff_percent = 0
+        all_counts = [d['count'] for d in site_churn] + [d['count'] for d in product_churn]
+        max_width = max(all_counts)
+        
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 9), gridspec_kw={'width_ratios': [1, 1]})
+        
+        self._draw_trapezoid_funnel(
+            ax1, 
+            site_churn, 
+            "全站平均漏斗", 
+            self.COLORS['site'],
+            max_width=max_width,
+            show_churn=True
+        )
+        
+        self._draw_trapezoid_funnel(
+            ax2, 
+            product_churn, 
+            f"{product_name} 漏斗", 
+            self.COLORS['product'],
+            max_width=max_width,
+            show_churn=True
+        )
+        
+        plt.suptitle('漏斗对比分析：全站平均 vs 单品', fontsize=16, fontweight='bold', y=0.98)
+        
+        comparison_lines = []
+        for i in range(len(self.STAGE_ORDER)):
+            stage = self.STAGE_ORDER[i]
+            site_count = site_funnel[stage]
+            product_count = product_funnel[stage]
             
             if i == 0:
-                continue
+                site_rate = 100
+                product_rate = 100
+            else:
+                prev_stage = self.STAGE_ORDER[i-1]
+                site_rate = (site_count / site_funnel[prev_stage]) * 100 if site_funnel[prev_stage] > 0 else 0
+                product_rate = (product_count / product_funnel[prev_stage]) * 100 if product_funnel[prev_stage] > 0 else 0
             
-            site_conv = site_values[i] / site_values[i-1] if site_values[i-1] > 0 else 0
-            product_conv = product_values[i] / product_values[i-1] if product_values[i-1] > 0 else 0
-            conv_diff = product_conv - site_conv
+            stage_name = self.STAGE_NAMES[stage]
+            rate_diff = product_rate - site_rate
+            indicator = "↑" if rate_diff > 0 else "↓" if rate_diff < 0 else "="
             
-            comparisons.append({
-                'stage': self.STAGE_NAMES[stage],
-                'site_value': site_val,
-                'product_value': product_val,
-                'value_diff': diff_percent,
-                'site_conv': site_conv * 100,
-                'product_conv': product_conv * 100,
-                'conv_diff': conv_diff * 100
-            })
+            if i == 0:
+                line = f"{stage_name}: 全站 {site_count}人 | 单品 {product_count}人"
+            else:
+                line = f"{stage_name}: 全站转化率 {site_rate:.1f}% | 单品 {product_rate:.1f}% | 差异 {indicator}{abs(rate_diff):.1f}%"
+            comparison_lines.append(line)
         
-        comparison_text = "环节对比（转化率差异）:\n"
-        for comp in comparisons:
-            indicator = "↑" if comp['conv_diff'] > 0 else "↓" if comp['conv_diff'] < 0 else "="
-            comparison_text += f"\n{comp['stage']}: 全站 {comp['site_conv']:.2f}% | 单品 {comp['product_conv']:.2f}% | 差异 {indicator}{abs(comp['conv_diff']):.2f}%"
+        comparison_text = "关键指标对比:\n" + "\n".join(comparison_lines)
         
         fig.text(
             0.5,
-            0.01,
+            0.02,
             comparison_text,
             ha='center',
             va='bottom',
-            fontsize=9,
-            bbox=dict(boxstyle='round', facecolor='lightgray', alpha=0.3)
+            fontsize=10,
+            bbox=dict(boxstyle='round', facecolor='lightgray', alpha=0.3, pad=1)
         )
+        
+        plt.tight_layout(rect=[0, 0.08, 1, 0.95])
+        
+        if output_path:
+            plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
+            print(f"漏斗对比图已保存至: {output_path}")
+        
+        if show_plot:
+            plt.show()
+        
+        return fig
     
     def create_funnel_summary(
         self,
         engine: AnalyticsEngine,
         top_n_products: int = 5,
-        output_path: Optional[str] = None
+        output_path: Optional[str] = None,
+        show_plot: bool = False
     ) -> plt.Figure:
         products = list(engine.product_metrics.values())
         sorted_products = sorted(products, key=lambda x: x.total_visits, reverse=True)[:top_n_products]
         
-        n_plots = len(sorted_products) + 1
-        fig, axes = plt.subplots(1, n_plots, figsize=(5 * n_plots, 8))
-        
         site_funnel = engine.get_funnel_data()
-        self._plot_summary_funnel(axes[0], site_funnel, "全站平均", '#4CAF50')
         
-        colors = ['#2196F3', '#FF9800', '#9C27B0', '#00BCD4', '#E91E63']
+        all_funnels = [site_funnel]
+        for p in sorted_products:
+            all_funnels.append(engine.get_funnel_data(p.product_id))
+        
+        all_counts = []
+        for funnel in all_funnels:
+            all_counts.extend(funnel.values())
+        max_width = max(all_counts)
+        
+        n_plots = len(sorted_products) + 1
+        fig, axes = plt.subplots(1, n_plots, figsize=(6 * n_plots, 10))
+        
+        if n_plots == 1:
+            axes = [axes]
+        
+        self._draw_trapezoid_funnel(
+            axes[0],
+            self._calculate_churn_data(site_funnel),
+            "全站平均",
+            self.COLORS['site'],
+            max_width=max_width,
+            show_churn=True
+        )
+        
+        colors = ['#1E90FF', '#FF8C00', '#9932CC', '#00CED1', '#E91E63', '#32CD32']
         for i, (product, ax) in enumerate(zip(sorted_products, axes[1:])):
             product_funnel = engine.get_funnel_data(product.product_id)
             color = colors[i % len(colors)]
-            self._plot_summary_funnel(
-                ax, 
-                product_funnel, 
-                f"商品{product.product_id}", 
-                color
+            
+            self._draw_trapezoid_funnel(
+                ax,
+                self._calculate_churn_data(product_funnel),
+                f"商品{product.product_id}\n({product.total_visits}次访问)",
+                color,
+                max_width=max_width,
+                show_churn=True
             )
         
         plt.suptitle(f'漏斗分析概览（Top {top_n_products} 访问量商品）', fontsize=16, fontweight='bold', y=0.98)
@@ -261,58 +383,26 @@ class FunnelVisualizer:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
             print(f"汇总漏斗图已保存至: {output_path}")
         
+        if show_plot:
+            plt.show()
+        
         return fig
     
-    def _plot_summary_funnel(self, ax, funnel_data, title, color):
-        stages = self.STAGE_ORDER
-        values = [funnel_data[stage] for stage in stages]
-        max_value = max(values) if values else 1
-        
-        y_pos = np.arange(len(stages))
-        
-        for i, (stage, value) in enumerate(zip(stages, values)):
-            width = value / max_value * 0.8
-            left = (0.9 - width) / 2
-            
-            rect = mpatches.FancyBboxPatch(
-                (left, i - 0.35),
-                width,
-                0.7,
-                boxstyle="round,pad=0.02",
-                facecolor=color,
-                alpha=0.8,
-                edgecolor=color
-            )
-            ax.add_patch(rect)
-            
-            conv_rate_label = ""
-            if i == 0:
-                conv_rate_label = "100.00%"
-            else:
-                conv_rate = value / values[i-1] if values[i-1] > 0 else 0
-                conv_rate_label = f"{conv_rate*100:.1f}%"
-            
-            ax.text(
-                0.45,
-                i,
-                f"{self.STAGE_NAMES[stage]}\n{value}人\n{conv_rate_label}",
-                ha='center',
-                va='center',
-                fontsize=8,
-                color='white'
-            )
-        
-        ax.set_xlim(0, 1)
-        ax.set_ylim(-0.5, len(stages) - 0.5)
-        ax.set_yticks(y_pos)
-        ax.set_yticklabels([self.STAGE_NAMES[s] for s in stages], fontsize=8)
-        ax.set_title(title, fontsize=10, fontweight='bold')
-        ax.set_xticks([])
-        
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)
-        ax.spines['left'].set_visible(False)
+    def create_horizontal_funnel_comparison(
+        self,
+        site_funnel: Dict,
+        product_funnel: Dict,
+        product_name: str = "目标商品",
+        output_path: Optional[str] = None,
+        show_plot: bool = False
+    ):
+        return self.create_comparison_funnel(
+            site_funnel=site_funnel,
+            product_funnel=product_funnel,
+            product_name=product_name,
+            output_path=output_path,
+            show_plot=show_plot
+        )
 
 
 if __name__ == "__main__":
@@ -335,16 +425,22 @@ if __name__ == "__main__":
     
     site_funnel = engine.get_funnel_data()
     
+    visualizer.create_funnel_chart(
+        funnel_data=site_funnel,
+        title="全站平均转化漏斗",
+        color=visualizer.COLORS['site'],
+        output_path='site_funnel.png'
+    )
+    
     if weaknesses:
         weakest = weaknesses[0]
         product_funnel = engine.get_funnel_data(weakest.product_id)
         
-        visualizer.create_horizontal_funnel_comparison(
+        visualizer.create_comparison_funnel(
             site_funnel=site_funnel,
             product_funnel=product_funnel,
             product_name=weakest.product_name,
-            output_path='funnel_comparison.png',
-            show_plot=False
+            output_path='funnel_comparison.png'
         )
     
     visualizer.create_funnel_summary(

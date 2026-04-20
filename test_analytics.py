@@ -289,6 +289,75 @@ class TestAnalyticsEngine(unittest.TestCase):
         weaknesses_lenient = lenient_engine.identify_weakness_products()
         
         self.assertGreaterEqual(len(weaknesses_strict), len(weaknesses_lenient))
+    
+    def test_low_volume_filter(self):
+        self.engine.calculate_product_metrics(self.test_df)
+        
+        weaknesses_filtered = self.engine.identify_weakness_products(min_visits=10, filter_low_volume=True)
+        weaknesses_unfiltered = self.engine.identify_weakness_products(min_visits=10, filter_low_volume=False)
+        
+        print(f"\n过滤前短板数: {len(weaknesses_unfiltered)}")
+        print(f"过滤后短板数: {len(weaknesses_filtered)}")
+        
+        self.assertGreaterEqual(len(weaknesses_unfiltered), len(weaknesses_filtered))
+    
+    def test_payment_rate_without_checkout(self):
+        test_data_no_checkout = []
+        for i in range(1, 10):
+            test_data_no_checkout.append({
+                'user_id': i,
+                'product_id': 100,
+                'page_type': 'product_detail',
+                'timestamp': f'2024-01-01 {10+i}:00:00'
+            })
+            test_data_no_checkout.append({
+                'user_id': i,
+                'product_id': 100,
+                'page_type': 'cart',
+                'timestamp': f'2024-01-01 {10+i}:05:00'
+            })
+        
+        df_no_checkout = pd.DataFrame(test_data_no_checkout)
+        
+        engine = AnalyticsEngine(weakness_threshold=0.01)
+        engine.set_product_names({100: '测试商品_无结算'})
+        engine.calculate_product_metrics(df_no_checkout)
+        
+        weaknesses = engine.identify_weakness_products(filter_low_volume=False)
+        
+        payment_weaknesses = [w for w in weaknesses if w.weak_stage == '支付完成率']
+        
+        print(f"\n无结算页访问时的支付短板数: {len(payment_weaknesses)}")
+        
+        self.assertEqual(len(payment_weaknesses), 0, 
+            "没有用户进入结算页时，不应该报告支付完成率短板")
+    
+    def test_merge_weakness_products(self):
+        test_data_multiple = []
+        for i in range(1, 50):
+            test_data_multiple.append({
+                'user_id': i,
+                'product_id': 200,
+                'page_type': 'product_detail',
+                'timestamp': f'2024-01-01 {10}:00:00'
+            })
+        
+        df_multiple = pd.DataFrame(test_data_multiple)
+        
+        engine = AnalyticsEngine(weakness_threshold=0.01)
+        engine.set_product_names({200: '测试商品_多短板'})
+        engine.calculate_product_metrics(df_multiple)
+        
+        weaknesses = engine.identify_weakness_products(filter_low_volume=False)
+        merged = engine.merge_weakness_products(weaknesses)
+        
+        print(f"\n原始短板数: {len(weaknesses)}")
+        print(f"合并后商品数: {len(merged)}")
+        
+        if merged:
+            self.assertEqual(merged[0].product_id, 200)
+            self.assertGreater(len(merged[0].weak_stages), 0)
+            self.assertIsNotNone(merged[0].primary_suggestion)
 
 
 class TestFunnelVisualizer(unittest.TestCase):
@@ -323,6 +392,72 @@ class TestFunnelVisualizer(unittest.TestCase):
         if available:
             custom_viz = FunnelVisualizer(font_name=available[0])
             self.assertEqual(custom_viz.current_font, available[0])
+    
+    def test_churn_data_calculation(self):
+        churn_data = self.visualizer._calculate_churn_data(self.site_funnel)
+        
+        self.assertEqual(len(churn_data), 4)
+        self.assertEqual(churn_data[0]['stage'], 'product_detail')
+        self.assertEqual(churn_data[0]['count'], 1000)
+        self.assertEqual(churn_data[0]['churn_count'], 0)
+        
+        self.assertEqual(churn_data[1]['stage'], 'cart')
+        self.assertEqual(churn_data[1]['count'], 600)
+        self.assertEqual(churn_data[1]['churn_count'], 400)
+        self.assertEqual(churn_data[1]['churn_rate'], 0.4)
+        
+        print(f"\n流失数据计算验证:")
+        for d in churn_data:
+            print(f"  {d['stage_name']}: {d['count']}人, 流失{d.get('churn_count', 0)}人")
+    
+    def test_create_funnel_chart(self):
+        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:
+            temp_path = f.name
+        
+        try:
+            fig = self.visualizer.create_funnel_chart(
+                funnel_data=self.site_funnel,
+                title="测试漏斗图",
+                output_path=temp_path,
+                show_plot=False
+            )
+            
+            self.assertIsNotNone(fig)
+            self.assertTrue(os.path.exists(temp_path))
+            
+            file_size = os.path.getsize(temp_path)
+            self.assertGreater(file_size, 0)
+            print(f"\n漏斗图文件大小: {file_size} 字节")
+            
+        finally:
+            plt.close('all')
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+    
+    def test_create_comparison_funnel(self):
+        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:
+            temp_path = f.name
+        
+        try:
+            fig = self.visualizer.create_comparison_funnel(
+                site_funnel=self.site_funnel,
+                product_funnel=self.product_funnel,
+                product_name="测试商品",
+                output_path=temp_path,
+                show_plot=False
+            )
+            
+            self.assertIsNotNone(fig)
+            self.assertTrue(os.path.exists(temp_path))
+            
+            file_size = os.path.getsize(temp_path)
+            self.assertGreater(file_size, 0)
+            print(f"\n对比漏斗图文件大小: {file_size} 字节")
+            
+        finally:
+            plt.close('all')
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
     
     def test_create_horizontal_funnel_comparison(self):
         with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:

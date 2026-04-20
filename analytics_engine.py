@@ -49,6 +49,15 @@ class WeaknessProduct:
     gap_percentage: float
     suggestion: str
 
+@dataclass
+class MergedWeaknessProduct:
+    product_id: int
+    product_name: str
+    total_visits: int
+    weak_stages: List[str]
+    stage_details: List[Dict]
+    primary_suggestion: str
+
 class AnalyticsEngine:
     STAGE_ORDER = ['product_detail', 'cart', 'checkout', 'payment_complete']
     
@@ -163,13 +172,20 @@ class AnalyticsEngine:
             'payment_complete': payment_count
         }
     
-    def identify_weakness_products(self) -> List[WeaknessProduct]:
+    def identify_weakness_products(
+        self, 
+        min_visits: int = 30,
+        filter_low_volume: bool = True
+    ) -> List[WeaknessProduct]:
         if not self.site_average or not self.product_metrics:
             raise ValueError("请先计算商品指标")
         
         weakness_products = []
         
         for product_id, metrics in self.product_metrics.items():
+            if filter_low_volume and metrics.total_visits < min_visits:
+                continue
+            
             stages_to_check = [
                 ('bounce_rate', '跳出率', metrics.bounce_rate, self.site_average['bounce_rate'], 
                  '建议优化商品详情页：提升主图吸引力、优化商品描述、增加用户评价展示'),
@@ -182,6 +198,15 @@ class AnalyticsEngine:
             ]
             
             for stage_key, stage_name, product_rate, site_rate, suggestion in stages_to_check:
+                if stage_key == 'payment_rate' and metrics.checkout_count == 0:
+                    continue
+                
+                if stage_key == 'checkout_rate' and metrics.add_to_cart_count == 0:
+                    continue
+                
+                if stage_key == 'add_to_cart_rate' and metrics.total_visits == 0:
+                    continue
+                
                 if stage_key == 'bounce_rate':
                     if product_rate > site_rate * (1 + self.weakness_threshold):
                         gap = (product_rate - site_rate) / site_rate if site_rate > 0 else 0
@@ -210,6 +235,61 @@ class AnalyticsEngine:
         self.weakness_products = sorted(weakness_products, key=lambda x: x.gap_percentage, reverse=True)
         return self.weakness_products
     
+    def merge_weakness_products(
+        self,
+        weaknesses: Optional[List[WeaknessProduct]] = None
+    ) -> List[MergedWeaknessProduct]:
+        if weaknesses is None:
+            weaknesses = self.weakness_products
+        
+        if not weaknesses:
+            return []
+        
+        product_weaknesses = {}
+        for w in weaknesses:
+            if w.product_id not in product_weaknesses:
+                product_weaknesses[w.product_id] = {
+                    'product_id': w.product_id,
+                    'product_name': w.product_name,
+                    'weak_stages': [],
+                    'stage_details': [],
+                    'max_gap': 0.0,
+                    'primary_suggestion': ''
+                }
+            
+            product_weaknesses[w.product_id]['weak_stages'].append(w.weak_stage)
+            product_weaknesses[w.product_id]['stage_details'].append({
+                'stage': w.weak_stage,
+                'current_rate': w.current_rate,
+                'site_average': w.site_average,
+                'gap': w.gap_percentage,
+                'suggestion': w.suggestion
+            })
+            
+            if w.gap_percentage > product_weaknesses[w.product_id]['max_gap']:
+                product_weaknesses[w.product_id]['max_gap'] = w.gap_percentage
+                product_weaknesses[w.product_id]['primary_suggestion'] = w.suggestion
+        
+        merged_list = []
+        for product_id, data in product_weaknesses.items():
+            if product_id in self.product_metrics:
+                total_visits = self.product_metrics[product_id].total_visits
+            else:
+                total_visits = 0
+            
+            merged_list.append(MergedWeaknessProduct(
+                product_id=data['product_id'],
+                product_name=data['product_name'],
+                total_visits=total_visits,
+                weak_stages=data['weak_stages'],
+                stage_details=data['stage_details'],
+                primary_suggestion=data['primary_suggestion']
+            ))
+        
+        merged_list.sort(key=lambda x: len(x.weak_stages), reverse=True)
+        
+        return merged_list
+    
     def get_funnel_data(self, product_id: Optional[int] = None) -> Dict:
         if not self.site_average or not self.site_funnel_actual:
             raise ValueError("请先计算商品指标")
@@ -228,26 +308,53 @@ class AnalyticsEngine:
         else:
             return self.site_funnel_actual.copy()
     
-    def export_results(self, output_path: str) -> None:
+    def export_results(self, output_path: str, merge_weaknesses: bool = True) -> None:
         metrics_list = [m.to_dict() for m in self.product_metrics.values()]
         metrics_df = pd.DataFrame(metrics_list)
         metrics_df.to_csv(f"{output_path}_product_metrics.csv", index=False, encoding='utf-8')
         
-        weakness_list = [{
-            'product_id': w.product_id,
-            'product_name': w.product_name,
-            'weak_stage': w.weak_stage,
-            'current_rate(%)': round(w.current_rate * 100, 2),
-            'site_average(%)': round(w.site_average * 100, 2),
-            'gap(%)': round(w.gap_percentage * 100, 2),
-            'suggestion': w.suggestion
-        } for w in self.weakness_products]
+        if merge_weaknesses:
+            merged_weaknesses = self.merge_weakness_products()
+            
+            merged_list = []
+            for mw in merged_weaknesses:
+                stages_str = ", ".join(mw.weak_stages)
+                details_str = []
+                for detail in mw.stage_details:
+                    details_str.append(
+                        f"{detail['stage']}: 当前{detail['current_rate']*100:.1f}% vs 全站{detail['site_average']*100:.1f}% (差距{detail['gap']*100:.1f}%)"
+                    )
+                
+                merged_list.append({
+                    'product_id': mw.product_id,
+                    'product_name': mw.product_name,
+                    'total_visits': mw.total_visits,
+                    'weak_stages_count': len(mw.weak_stages),
+                    'weak_stages': stages_str,
+                    'stage_details': "; ".join(details_str),
+                    'primary_suggestion': mw.primary_suggestion
+                })
+            
+            if merged_list:
+                merged_df = pd.DataFrame(merged_list)
+                merged_df.to_csv(f"{output_path}_merged_weakness.csv", index=False, encoding='utf-8')
+                print(f"合并短板商品清单已导出: {output_path}_merged_weakness.csv")
+        else:
+            weakness_list = [{
+                'product_id': w.product_id,
+                'product_name': w.product_name,
+                'weak_stage': w.weak_stage,
+                'current_rate(%)': round(w.current_rate * 100, 2),
+                'site_average(%)': round(w.site_average * 100, 2),
+                'gap(%)': round(w.gap_percentage * 100, 2),
+                'suggestion': w.suggestion
+            } for w in self.weakness_products]
+            
+            if weakness_list:
+                weakness_df = pd.DataFrame(weakness_list)
+                weakness_df.to_csv(f"{output_path}_weakness_products.csv", index=False, encoding='utf-8')
         
-        if weakness_list:
-            weakness_df = pd.DataFrame(weakness_list)
-            weakness_df.to_csv(f"{output_path}_weakness_products.csv", index=False, encoding='utf-8')
-        
-        print(f"分析结果已导出至: {output_path}")
+        print(f"商品指标已导出: {output_path}_product_metrics.csv")
 
 
 if __name__ == "__main__":
