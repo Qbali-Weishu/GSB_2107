@@ -275,7 +275,6 @@ class AnalyticsEngine:
             
             if w.gap_percentage > product_weaknesses[w.product_id]['max_gap']:
                 product_weaknesses[w.product_id]['max_gap'] = w.gap_percentage
-                product_weaknesses[w.product_id]['primary_suggestion'] = w.suggestion
         
         merged_list = []
         for product_id, data in product_weaknesses.items():
@@ -292,13 +291,15 @@ class AnalyticsEngine:
             sorted_weak_stages = [data['weak_stages'][i] for i in sorted_indices]
             sorted_stage_details = [data['stage_details'][i] for i in sorted_indices]
             
+            primary_suggestion = sorted_stage_details[0]['suggestion'] if sorted_stage_details else ''
+            
             merged_list.append(MergedWeaknessProduct(
                 product_id=data['product_id'],
                 product_name=data['product_name'],
                 total_visits=total_visits,
                 weak_stages=sorted_weak_stages,
                 stage_details=sorted_stage_details,
-                primary_suggestion=data['primary_suggestion']
+                primary_suggestion=primary_suggestion
             ))
         
         merged_list.sort(key=lambda x: len(x.weak_stages), reverse=True)

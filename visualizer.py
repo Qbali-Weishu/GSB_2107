@@ -49,6 +49,8 @@ class FunnelVisualizer:
         'text_light': '#7F8C8D'
     }
     
+    TRAPEZOID_WIDTH_RATIO = 0.85
+    
     def __init__(self, figsize: tuple = (12, 10), font_name: Optional[str] = None):
         self.figsize = figsize
         self.font_name = font_name
@@ -133,8 +135,7 @@ class FunnelVisualizer:
         title: str,
         color: str,
         max_width: Optional[float] = None,
-        show_churn: bool = True,
-        show_legend: bool = False
+        show_churn: bool = True
     ):
         n_stages = len(churn_data)
         
@@ -155,7 +156,7 @@ class FunnelVisualizer:
             current_data = churn_data[i]
             y = n_stages - 1 - i
             
-            current_width = current_data['count'] / max_width * 0.7
+            current_width = current_data['count'] / max_width * self.TRAPEZOID_WIDTH_RATIO
             current_left = (1 - current_width) / 2
             
             if i == 0:
@@ -172,7 +173,7 @@ class FunnelVisualizer:
                 ax.add_patch(rect)
             else:
                 prev_data = churn_data[i-1]
-                prev_width = prev_data['count'] / max_width * 0.7
+                prev_width = prev_data['count'] / max_width * self.TRAPEZOID_WIDTH_RATIO
                 prev_left = (1 - prev_width) / 2
                 
                 trap_points = [
@@ -231,24 +232,25 @@ class FunnelVisualizer:
             )
         
         ax.set_title(title, fontsize=12, fontweight='bold', pad=15)
-        
-        if show_legend:
-            self._add_funnel_legend(ax)
     
-    def _add_funnel_legend(self, ax):
+    def _add_figure_legend(self, fig, include_churn: bool = True):
         site_patch = mpatches.Patch(color=self.COLORS['site'], label='全站平均')
         product_patch = mpatches.Patch(color=self.COLORS['product'], label='目标商品')
-        churn_patch = mpatches.Patch(color=self.COLORS['流失'], label='流失人数/率')
         
-        ax.legend(
-            handles=[site_patch, product_patch, churn_patch],
+        handles = [site_patch, product_patch]
+        if include_churn:
+            churn_patch = mpatches.Patch(color=self.COLORS['流失'], label='流失人数/率')
+            handles.append(churn_patch)
+        
+        fig.legend(
+            handles=handles,
             loc='lower center',
-            bbox_to_anchor=(0.5, -0.08),
-            ncol=3,
+            ncol=len(handles),
             fontsize=10,
             frameon=True,
             fancybox=True,
-            shadow=True
+            shadow=True,
+            bbox_to_anchor=(0.5, 0.02)
         )
     
     def create_funnel_chart(
@@ -258,17 +260,15 @@ class FunnelVisualizer:
         color: str = None,
         output_path: Optional[str] = None,
         show_plot: bool = False,
-        show_legend: bool = True
+        show_legend: bool = False
     ) -> plt.Figure:
         if color is None:
             color = self.COLORS['site']
         
         churn_data = self._calculate_churn_data(funnel_data)
         
-        fig, ax = plt.subplots(1, 1, figsize=self.figsize)
-        self._draw_trapezoid_funnel(ax, churn_data, title, color, show_legend=show_legend)
-        
-        plt.tight_layout()
+        fig, ax = plt.subplots(1, 1, figsize=self.figsize, layout='constrained')
+        self._draw_trapezoid_funnel(ax, churn_data, title, color)
         
         if output_path:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
@@ -285,15 +285,19 @@ class FunnelVisualizer:
         product_funnel: Dict,
         product_name: str = "目标商品",
         output_path: Optional[str] = None,
-        show_plot: bool = False
+        show_plot: bool = False,
+        use_global_scale: bool = False
     ) -> plt.Figure:
         site_churn = self._calculate_churn_data(site_funnel)
         product_churn = self._calculate_churn_data(product_funnel)
         
-        all_counts = [d['count'] for d in site_churn] + [d['count'] for d in product_churn]
-        max_width = max(all_counts)
+        if use_global_scale:
+            all_counts = [d['count'] for d in site_churn] + [d['count'] for d in product_churn]
+            max_width = max(all_counts)
+        else:
+            max_width = None
         
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 10), gridspec_kw={'width_ratios': [1, 1]})
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 10), gridspec_kw={'width_ratios': [1, 1]}, layout='constrained')
         
         self._draw_trapezoid_funnel(
             ax1, 
@@ -301,8 +305,7 @@ class FunnelVisualizer:
             "全站平均漏斗", 
             self.COLORS['site'],
             max_width=max_width,
-            show_churn=True,
-            show_legend=False
+            show_churn=True
         )
         
         self._draw_trapezoid_funnel(
@@ -311,51 +314,12 @@ class FunnelVisualizer:
             f"{product_name} 漏斗", 
             self.COLORS['product'],
             max_width=max_width,
-            show_churn=True,
-            show_legend=False
+            show_churn=True
         )
         
-        plt.suptitle('漏斗对比分析：全站平均 vs 单品', fontsize=16, fontweight='bold', y=0.98)
+        plt.suptitle('漏斗对比分析：全站平均 vs 单品', fontsize=16, fontweight='bold', y=1.02)
         
-        comparison_lines = []
-        for i in range(len(self.STAGE_ORDER)):
-            stage = self.STAGE_ORDER[i]
-            site_count = site_funnel[stage]
-            product_count = product_funnel[stage]
-            
-            if i == 0:
-                site_rate = 100
-                product_rate = 100
-            else:
-                prev_stage = self.STAGE_ORDER[i-1]
-                site_rate = (site_count / site_funnel[prev_stage]) * 100 if site_funnel[prev_stage] > 0 else 0
-                product_rate = (product_count / product_funnel[prev_stage]) * 100 if product_funnel[prev_stage] > 0 else 0
-            
-            stage_name = self.STAGE_NAMES[stage]
-            rate_diff = product_rate - site_rate
-            indicator = "↑" if rate_diff > 0 else "↓" if rate_diff < 0 else "="
-            
-            if i == 0:
-                line = f"{stage_name}: 全站 {site_count}人 | 单品 {product_count}人"
-            else:
-                line = f"{stage_name}: 全站转化率 {site_rate:.1f}% | 单品 {product_rate:.1f}% | 差异 {indicator}{abs(rate_diff):.1f}%"
-            comparison_lines.append(line)
-        
-        comparison_text = "关键指标对比:\n" + "\n".join(comparison_lines)
-        
-        fig.text(
-            0.5,
-            0.02,
-            comparison_text,
-            ha='center',
-            va='bottom',
-            fontsize=10,
-            bbox=dict(boxstyle='round', facecolor='lightgray', alpha=0.3, pad=1)
-        )
-        
-        self._add_funnel_legend(fig.add_axes([0.5, 0.001, 0.1, 0.01], frameon=False))
-        
-        plt.tight_layout(rect=[0, 0.08, 1, 0.95])
+        self._add_figure_legend(fig, include_churn=True)
         
         if output_path:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
@@ -371,7 +335,8 @@ class FunnelVisualizer:
         engine: AnalyticsEngine,
         top_n_products: int = 6,
         output_path: Optional[str] = None,
-        show_plot: bool = False
+        show_plot: bool = False,
+        use_global_scale: bool = False
     ) -> plt.Figure:
         products = list(engine.product_metrics.values())
         sorted_products = sorted(products, key=lambda x: x.total_visits, reverse=True)[:top_n_products]
@@ -382,10 +347,13 @@ class FunnelVisualizer:
         for p in sorted_products:
             all_funnels.append(engine.get_funnel_data(p.product_id))
         
-        all_counts = []
-        for funnel in all_funnels:
-            all_counts.extend(funnel.values())
-        max_width = max(all_counts)
+        if use_global_scale:
+            all_counts = []
+            for funnel in all_funnels:
+                all_counts.extend(funnel.values())
+            max_width = max(all_counts)
+        else:
+            max_width = None
         
         n_plots = len(sorted_products) + 1
         
@@ -399,7 +367,7 @@ class FunnelVisualizer:
             n_cols = 4
             n_rows = (n_plots + 3) // 4
         
-        fig, axes = plt.subplots(n_rows, n_cols, figsize=(7 * n_cols, 10 * n_rows))
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(7 * n_cols, 10 * n_rows), layout='constrained')
         
         if n_rows == 1:
             axes = [axes]
@@ -415,8 +383,7 @@ class FunnelVisualizer:
             "全站平均",
             self.COLORS['site'],
             max_width=max_width,
-            show_churn=True,
-            show_legend=False
+            show_churn=True
         )
         
         colors = ['#1E90FF', '#FF8C00', '#9932CC', '#00CED1', '#E91E63', '#32CD32', '#FF69B4', '#20B2AA']
@@ -431,18 +398,15 @@ class FunnelVisualizer:
                 f"商品{product.product_id}\n({product.product_name})\n{product.total_visits}次访问",
                 color,
                 max_width=max_width,
-                show_churn=True,
-                show_legend=False
+                show_churn=True
             )
         
         for ax in axes_flat[n_plots:]:
             ax.set_visible(False)
         
-        plt.suptitle(f'漏斗分析概览（Top {len(sorted_products)} 访问量商品）', fontsize=18, fontweight='bold', y=0.98)
+        plt.suptitle(f'漏斗分析概览（Top {len(sorted_products)} 访问量商品）', fontsize=18, fontweight='bold', y=1.02)
         
-        self._add_funnel_legend(fig.add_axes([0.5, 0.005, 0.1, 0.01], frameon=False))
-        
-        plt.tight_layout(rect=[0, 0.03, 1, 0.95])
+        self._add_figure_legend(fig, include_churn=True)
         
         if output_path:
             plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
@@ -459,14 +423,16 @@ class FunnelVisualizer:
         product_funnel: Dict,
         product_name: str = "目标商品",
         output_path: Optional[str] = None,
-        show_plot: bool = False
+        show_plot: bool = False,
+        use_global_scale: bool = False
     ):
         return self.create_comparison_funnel(
             site_funnel=site_funnel,
             product_funnel=product_funnel,
             product_name=product_name,
             output_path=output_path,
-            show_plot=show_plot
+            show_plot=show_plot,
+            use_global_scale=use_global_scale
         )
 
 
